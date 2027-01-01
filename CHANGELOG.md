@@ -11,7 +11,7 @@
 - `cloudrun rollback` finds the previous ready revision by itself.
 - `cloudrun metrics` shows real numbers from the Monitoring API.
 - `cloudrun ci github` can set up keyless login between GitHub and Google Cloud.
-- Tests and CI on Linux and macOS.
+- Tests, and a CI workflow for Linux and macOS.
 
 ### Fixed: data loss and security
 

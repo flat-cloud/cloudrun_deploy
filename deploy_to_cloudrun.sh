@@ -417,7 +417,7 @@ prepare_build() {
                 || die "Docker is not installed or not running. Start it, or use --source . to build in the cloud."
             if [[ ! -f "${DOCKERFILE_PATH:-$dir/Dockerfile}" ]]; then
                 [[ -z "$DOCKERFILE_PATH" || "$DOCKERFILE_PATH" == ./Dockerfile ]] || die "Dockerfile not found: $DOCKERFILE_PATH"
-                confirm "No Dockerfile in $dir. Create one for this app?" y || die "A local Docker build needs a Dockerfile"
+                confirm "There is no Dockerfile in '$dir'. Create one for this app?" y || die "A local Docker build needs a Dockerfile"
                 generate_dockerfile "$dir"
             fi ;;
     esac
