@@ -27,6 +27,7 @@ go run main.go
 
 ### With Docker
 ```bash
+../../cloudrun dockerfile
 docker build -t go-app .
 docker run -p 8080:8080 -e PORT=8080 go-app
 ```

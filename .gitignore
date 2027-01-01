@@ -4,8 +4,9 @@
 .gcp_cloudrun_config
 .cloudrun_backups/
 .cloudrun-checkpoint.sh
+*.bak
 Dockerfile
-Makefile
+/Makefile
 .github/workflows/deploy-to-cloudrun.yml
 cloudbuild.yaml
 .env

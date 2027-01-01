@@ -1,0 +1,19 @@
+# Files that gcloud does not upload to Cloud Build. Same syntax as .gitignore.
+.gcloudignore
+.git
+.gitignore
+.github/
+.env
+.env.*
+.cloudrun_deploy_*.conf
+.cloudrun_backups/
+node_modules/
+.next/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+coverage/
+*.log
+.DS_Store

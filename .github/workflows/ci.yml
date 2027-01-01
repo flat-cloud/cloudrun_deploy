@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck -x -S warning cloudrun *.sh tests/*.sh
+
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest] # macOS runs bash 3.2
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: BASH_BIN=/bin/bash tests/run.sh

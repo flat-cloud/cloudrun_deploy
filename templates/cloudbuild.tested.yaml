@@ -1,0 +1,53 @@
+# Test a Node.js app, then build, push and deploy __SERVICE__.
+# Run by hand: gcloud builds submit --config=cloudbuild.yaml
+# Memory, scaling, variables and access stay as they are on the service.
+substitutions:
+  _SERVICE: __SERVICE__
+  _REGION: __REGION__
+  _HEALTH_PATH: /
+  _IMAGE: __REGION__-docker.pkg.dev/${PROJECT_ID}/__REPO__/__SERVICE__
+
+steps:
+  - id: test
+    name: node:24
+    entrypoint: bash
+    args: [-c, npm ci && npm run lint --if-present && npm test]
+
+  # Reuse the layers of the previous build. The first build has none.
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        docker pull "$_IMAGE:latest" || true
+        docker build --cache-from "$_IMAGE:latest" --build-arg BUILDKIT_INLINE_CACHE=1 \
+          -t "$_IMAGE:$BUILD_ID" -t "$_IMAGE:latest" .
+    env: [DOCKER_BUILDKIT=1]
+
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: [push, --all-tags, $_IMAGE]
+
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/google-cloud-cli:slim
+    entrypoint: gcloud
+    args: [run, deploy, $_SERVICE, '--image=$_IMAGE:$BUILD_ID', --region=$_REGION, --quiet]
+
+  # Request the new version with an identity token, so private services work too.
+  - id: smoke-test
+    name: gcr.io/google.com/cloudsdktool/google-cloud-cli:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -eu
+        url=$$(gcloud run services describe "$_SERVICE" --region="$_REGION" --format='value(status.url)')
+        token=$$(gcloud auth print-identity-token --audiences="$$url")
+        curl -fsS --retry 5 --retry-all-errors -o /dev/null -H "Authorization: Bearer $$token" "$$url$_HEALTH_PATH"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  dynamicSubstitutions: true
+
+timeout: 1800s

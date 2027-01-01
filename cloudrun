@@ -1,0 +1,75 @@
+#!/bin/bash
+
+################################################################################
+# One command for the whole toolkit. Link it into your PATH:
+#   ln -s "$PWD/cloudrun" ~/.local/bin/cloudrun
+################################################################################
+
+# Follow symlinks by hand: macOS has no `readlink -f` before version 12.3.
+self=${BASH_SOURCE[0]}
+while [[ -L "$self" ]]; do
+    link=$(readlink "$self")
+    [[ "$link" == /* ]] || link="$(dirname "$self")/$link"
+    self=$link
+done
+source "$(dirname "$self")/common.sh"
+
+usage() {
+    cat <<HELP
+${BOLD}cloudrun${NC} $TOOLKIT_VERSION - deploy and run apps on Google Cloud Run
+
+Usage: cloudrun <command> [options]
+
+${BOLD}Start here${NC}
+  start        Guided tour: check the setup, then deploy
+  doctor       Check tools, login, project and APIs
+  setup        Install the tools and log in
+
+${BOLD}Deploy${NC}
+  deploy       Build and deploy the app in this folder
+  dockerfile   Write a Dockerfile for the app in this folder
+  ci           Create a GitHub Actions or Cloud Build pipeline
+  examples     Create a small sample app
+
+${BOLD}Operate${NC}
+  menu         Do everything below from a menu
+  list         List services              status     Show one service
+  logs         Read or follow logs       metrics    Requests, latency, instances
+  url          Print the service URL     test       Request a path
+  env          Environment variables     scale      Memory, CPU and instances
+  traffic      Split traffic             rollback   Return to the previous revision
+  access       Public or private         domains    Custom domains
+  image        Switch the image          export     Save the definition as YAML
+  cleanup      Delete old images         delete     Delete the service
+
+${BOLD}More${NC}
+  helper       Run a function of cloudrun_helpers.sh
+  completion   Print shell completion: eval "\$(cloudrun completion)"
+  version      Print the version
+
+Options for every command: --project ID, --region NAME, --yes, --dry-run, --debug
+Details: cloudrun deploy --help, cloudrun logs --help
+HELP
+}
+
+COMMANDS="start doctor setup deploy dockerfile ci examples menu list status logs metrics url test env scale
+    traffic rollback access domains image export cleanup delete helper completion version help"
+
+command=${1:-help}
+[[ $# -eq 0 ]] || shift
+case $command in
+    start)      exec "$TOOLKIT_DIR/quick_start.sh" "$@" ;;
+    doctor)     exec "$TOOLKIT_DIR/setup_gcp_environment.sh" --check "$@" ;;
+    setup)      exec "$TOOLKIT_DIR/setup_gcp_environment.sh" "$@" ;;
+    deploy)     exec "$TOOLKIT_DIR/deploy_to_cloudrun.sh" "$@" ;;
+    dockerfile) exec "$TOOLKIT_DIR/deploy_to_cloudrun.sh" --init-dockerfile "$@" ;;
+    ci)         exec "$TOOLKIT_DIR/cloudrun_ci_cd.sh" "$@" ;;
+    examples)   exec "$TOOLKIT_DIR/cloudrun_examples.sh" "$@" ;;
+    helper)     exec "$TOOLKIT_DIR/cloudrun_helpers.sh" "$@" ;;
+    completion) echo "complete -o default -W '$(echo $COMMANDS)' cloudrun" ;;
+    version|--version|-v) echo "$TOOLKIT_VERSION" ;;
+    help|--help|-h) usage ;;
+    *)
+        [[ " $(echo $COMMANDS) " == *" $command "* ]] || die "Unknown command '$command'. See: cloudrun help"
+        exec "$TOOLKIT_DIR/manage_cloudrun.sh" "$command" "$@" ;;
+esac

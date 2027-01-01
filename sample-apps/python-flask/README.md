@@ -26,6 +26,7 @@ python app.py
 
 ### With Docker
 ```bash
+../../cloudrun dockerfile
 docker build -t flask-app .
 docker run -p 8080:8080 -e PORT=8080 flask-app
 ```

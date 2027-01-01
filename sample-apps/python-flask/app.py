@@ -4,7 +4,7 @@ Simple Flask API for Cloud Run testing
 """
 import os
 from flask import Flask, jsonify
-from datetime import datetime
+from datetime import datetime, timezone
 
 app = Flask(__name__)
 
@@ -15,7 +15,7 @@ def home():
         'message': 'Hello from Cloud Run!',
         'framework': 'Flask',
         'language': 'Python',
-        'timestamp': datetime.utcnow().isoformat(),
+        'timestamp': datetime.now(timezone.utc).isoformat(),
         'service': os.getenv('K_SERVICE', 'local'),
         'revision': os.getenv('K_REVISION', 'dev')
     })
@@ -23,7 +23,7 @@ def home():
 @app.route('/health')
 def health():
     """Health check endpoint"""
-    return jsonify({'status': 'healthy', 'timestamp': datetime.utcnow().isoformat()})
+    return jsonify({'status': 'healthy', 'timestamp': datetime.now(timezone.utc).isoformat()})
 
 @app.route('/api/info')
 def info():

@@ -13,7 +13,7 @@ export default function handler(req, res) {
     features: [
       'Server-side rendering (SSR)',
       'API routes',
-      'React 18',
+      'React 19',
       'Optimized builds',
       'Fast refresh'
     ]
