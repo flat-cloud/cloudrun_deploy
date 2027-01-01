@@ -14,6 +14,11 @@ for name in deploy logs ci setup; do run cloudrun $name --help; check "$name --h
 
 MOCK_ALL_APIS=1 run cloudrun doctor; check "doctor passes" ok
 check "doctor changes nothing" not_called "<enable>"
+check "doctor reports billing" says "Billing is on"
+MOCK_ALL_APIS=1 MOCK_BILLING=False run cloudrun doctor; check "doctor fails when billing is off" fails
+check "doctor links to the billing page" says "billing/linkedaccount?project=test-project"
+MOCK_ALL_APIS=1 MOCK_FAIL="billing projects" run cloudrun doctor; check "unreadable billing is only a warning" ok
+check "unreadable billing is reported" says "Cannot read the billing status"
 run cloudrun doctor; check "doctor finds a missing API" says "artifactregistry.googleapis.com"
 check "doctor fails then" fails
 MOCK_CONFIG='||' run cloudrun doctor; check "doctor finds a missing login" says "gcloud auth login"

@@ -22,7 +22,7 @@ Usage: cloudrun <command> [options]
 
 ${BOLD}Start here${NC}
   start        Guided tour: check the setup, then deploy
-  doctor       Check tools, login, project and APIs
+  doctor       Check tools, login, project, billing and APIs
   setup        Install the tools and log in
 
 ${BOLD}Deploy${NC}

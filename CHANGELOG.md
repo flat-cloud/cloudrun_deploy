@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.1 - 2027-01-01
+
+- `cloudrun doctor` checks that billing is on for the project.
+
 ## 2.0.0 - 2027-01-01
 
 ### New

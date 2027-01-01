@@ -6,7 +6,7 @@
 ################################################################################
 
 # shellcheck disable=SC2034 # used by the cloudrun command
-TOOLKIT_VERSION="2.0.0"
+TOOLKIT_VERSION="2.0.1"
 TOOLKIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Strict mode in an interactive shell would close the user's terminal on the
