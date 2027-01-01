@@ -20,6 +20,7 @@ case "$name $*" in
     "gcloud config list"*) echo "${MOCK_CONFIG-dev@example.com|test-project|europe-west1}" ;;
     "gcloud services list"*) printf '%s\n' run.googleapis.com cloudbuild.googleapis.com ${MOCK_ALL_APIS:+artifactregistry.googleapis.com} ;;
     "gcloud projects describe"*) echo 4242 ;;
+    "gcloud billing projects describe"*) echo "${MOCK_BILLING:-True}" ;;
     "gcloud auth print-"*) echo SECRET-TOKEN ;;
     "gcloud builds get-default"*) echo projects/x/serviceAccounts/4242-compute@developer.gserviceaccount.com ;;
     "gcloud run services list"*) printf '%s\n' api web ;;

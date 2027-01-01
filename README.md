@@ -31,7 +31,7 @@ zsh, run `autoload -U +X bashcompinit && bashcompinit` first.
 
 | Command | What it does |
 |---|---|
-| `cloudrun doctor` | Check tools, login, project and APIs, and say how to fix each problem |
+| `cloudrun doctor` | Check tools, login, project, billing and APIs, and say how to fix each problem |
 | `cloudrun setup` | Install the gcloud CLI, log in, enable the APIs |
 | `cloudrun deploy` | Build and deploy the app in this folder |
 | `cloudrun dockerfile` | Write a Dockerfile and .dockerignore for the detected app type |

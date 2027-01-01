@@ -48,6 +48,12 @@ check_environment() {
     else log_warning "No default region, us-central1 is used. Change: gcloud config set run/region REGION"; fi
 
     if [[ "$ok" == true && "$DRY_RUN" != true ]]; then
+        # Without billing, enabling the APIs fails too, so this comes first.
+        case $(gcloud billing projects describe "$PROJECT_ID" --format='value(billingEnabled)' --quiet 2>/dev/null || true) in
+            (True)  log_success "Billing is on" ;;
+            (False) log_error "Billing is off for $PROJECT_ID. Fix this first: https://console.cloud.google.com/billing/linkedaccount?project=$PROJECT_ID"; ok=false ;;
+            (*)     log_warning "Cannot read the billing status of $PROJECT_ID. Cloud Run needs billing to be on." ;;
+        esac
         if ! apis=$(missing_apis); then
             log_error "Cannot read the APIs of $PROJECT_ID. Check the project ID, your access and billing."; ok=false
         elif [[ -n "$apis" ]]; then
