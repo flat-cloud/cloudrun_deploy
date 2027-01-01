@@ -3,7 +3,7 @@
 FastAPI application for Cloud Run testing
 """
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any
 from fastapi import FastAPI
 from pydantic import BaseModel
@@ -31,7 +31,7 @@ async def home():
         "message": "Hello from Cloud Run!",
         "framework": "FastAPI",
         "language": "Python",
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "service": os.getenv("K_SERVICE", "local"),
         "revision": os.getenv("K_REVISION", "dev"),
         "docs": "/docs",
@@ -43,7 +43,7 @@ async def health():
     """Health check endpoint"""
     return {
         "status": "healthy",
-        "timestamp": datetime.utcnow().isoformat()
+        "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
 @app.get("/api/info")
@@ -78,6 +78,6 @@ async def info():
 async def echo(request: EchoRequest):
     """Echo endpoint - returns the received data"""
     return EchoResponse(
-        received=request.dict(),
-        timestamp=datetime.utcnow().isoformat()
+        received=request.model_dump(),
+        timestamp=datetime.now(timezone.utc).isoformat()
     )

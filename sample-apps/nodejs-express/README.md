@@ -28,6 +28,7 @@ npm start
 
 ### With Docker
 ```bash
+../../cloudrun dockerfile
 docker build -t express-app .
 docker run -p 8080:8080 -e PORT=8080 express-app
 ```

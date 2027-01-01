@@ -1,430 +1,225 @@
 #!/bin/bash
 
 ################################################################################
-# GCP Environment Setup Script
-# This script installs and configures all dependencies for GCP Cloud Run deployment
-# including GCloud SDK, Docker, and other required tools
+# Install the tools for Cloud Run, log in and enable the APIs.
+# With --check it only reports what is missing and changes nothing.
 ################################################################################
 
-# Source the common script
-source "$(dirname "$0")/common.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-# Detect OS
-detect_os() {
-    if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-        if [ -f /etc/os-release ]; then
-            . /etc/os-release
-            OS=$ID
-            OS_VERSION=$VERSION_ID
+REQUIRED_APIS=(run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com)
+
+usage() {
+    cat <<'HELP'
+Usage: cloudrun setup [--docker]   Install tools, log in, choose a project, enable APIs
+       cloudrun doctor             Only check, change nothing
+
+  --docker     Also install Docker (needed only for 'cloudrun deploy --docker')
+
+Options: --project ID, --region NAME, --yes, --dry-run, --debug
+HELP
+}
+
+# --- Check --------------------------------------------------------------------
+
+missing_apis() {
+    local enabled api
+    enabled=$(gcloud services list --enabled --project="$PROJECT_ID" --format='value(config.name)') || return 1
+    for api in "${REQUIRED_APIS[@]}"; do
+        grep -qx "$api" <<< "$enabled" || echo "$api"
+    done
+}
+
+check_environment() {
+    local ok=true apis
+    log_step "Checking your setup"
+    load_gcloud_context
+
+    if has_cmd gcloud; then log_success "gcloud CLI"
+    else log_error "gcloud CLI is missing. Fix: cloudrun setup"; ok=false; fi
+
+    if [[ -n "$GCP_ACCOUNT" ]]; then log_success "Logged in as $GCP_ACCOUNT"
+    else log_error "Not logged in. Fix: gcloud auth login"; ok=false; fi
+
+    if [[ -n "$PROJECT_ID" ]]; then log_success "Project $PROJECT_ID"
+    else log_error "No default project. Fix: gcloud config set project PROJECT_ID"; ok=false; fi
+
+    if [[ -n "$REGION" ]]; then log_success "Region $REGION"
+    else log_warning "No default region, us-central1 is used. Change: gcloud config set run/region REGION"; fi
+
+    if [[ "$ok" == true && "$DRY_RUN" != true ]]; then
+        if ! apis=$(missing_apis); then
+            log_error "Cannot read the APIs of $PROJECT_ID. Check the project ID, your access and billing."; ok=false
+        elif [[ -n "$apis" ]]; then
+            log_error "APIs not enabled: $(paste -sd' ' - <<< "$apis"). Fix: cloudrun setup"; ok=false
         else
-            OS="linux"
+            log_success "Required APIs are enabled"
         fi
-    elif [[ "$OSTYPE" == "darwin"* ]]; then
-        OS="macos"
-    elif [[ "$OSTYPE" == "msys" ]] || [[ "$OSTYPE" == "cygwin" ]]; then
-        OS="windows"
-    else
-        OS="unknown"
     fi
-    
-    log_info "Detected OS: $OS"
+
+    if ! has_cmd docker; then log_info "Docker is not installed (only needed for --docker builds)"
+    elif docker info >/dev/null 2>&1; then log_success "Docker is running"
+    else log_warning "Docker is installed but not running, or you have no access (only needed for --docker builds)"; fi
+    has_cmd jq || log_info "jq is not installed (only needed for 'cloudrun metrics')"
+
+    [[ "$ok" == true ]]
 }
 
-# Check if command exists (skip bash functions, check actual commands)
-command_exists() {
-    # Use 'type -P' to find actual executables in PATH, not bash functions
-    type -P "$1" >/dev/null 2>&1
-}
+# --- Install ------------------------------------------------------------------
 
-# Install Docker
-install_docker() {
-    log_info "Checking Docker installation..."
-    
-    if command_exists docker; then
-        log_success "Docker is already installed: $(docker --version)"
-        return 0
-    fi
-    
-    log_warning "Docker not found. Installing Docker..."
-    
-    case $OS in
-        ubuntu|debian|linuxmint)
-            sudo apt-get update
-            sudo apt-get install -y \
-                ca-certificates \
-                curl \
-                gnupg \
-                lsb-release
-            
-            sudo mkdir -p /etc/apt/keyrings
-            # For linuxmint, use ubuntu as the base
-            local DOCKER_OS=${OS}
-            if [ "$OS" = "linuxmint" ]; then
-                DOCKER_OS="ubuntu"
-            fi
-            curl -fsSL https://download.docker.com/linux/${DOCKER_OS}/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-            
-            echo \
-                "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/${DOCKER_OS} \
-                $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-            
-            sudo apt-get update
-            sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-            
-            # Add current user to docker group
-            sudo usermod -aG docker $USER
-            log_warning "You may need to log out and log back in for docker group changes to take effect"
-            ;;
-            
-        centos|rhel|fedora)
-            sudo yum install -y yum-utils
-            sudo yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
-            sudo yum install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-            sudo systemctl start docker
-            sudo systemctl enable docker
-            sudo usermod -aG docker $USER
-            ;;
-            
-        macos)
-            log_warning "Please install Docker Desktop for Mac from: https://www.docker.com/products/docker-desktop"
-            log_info "Or install via Homebrew: brew install --cask docker"
-            read -p "Press enter after installing Docker Desktop..."
-            ;;
-            
-        *)
-            log_error "Unsupported OS for automatic Docker installation"
-            log_info "Please install Docker manually from: https://docs.docker.com/get-docker/"
-            exit 1
-            ;;
+detect_os() { # sets OS_FAMILY (apt, dnf, macos, other), DISTRO and CODENAME
+    OS_FAMILY=other DISTRO="" CODENAME=""
+    if [[ "$OSTYPE" == darwin* ]]; then OS_FAMILY=macos; return; fi
+    [[ -r /etc/os-release ]] || return 0
+    # Derived systems (Mint, Pop!_OS, Rocky) name their parent in ID_LIKE. The
+    # subshell keeps os-release variables away from ours. Bash 3.2 needs the
+    # opening parentheses in this case statement.
+    IFS='|' read -r DISTRO CODENAME < <(
+        # shellcheck disable=SC1091
+        . /etc/os-release
+        case " ${ID:-} ${ID_LIKE:-} " in
+            (*" ubuntu "*) echo "ubuntu|${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}" ;;
+            (*" debian "*) echo "debian|${DEBIAN_CODENAME:-${VERSION_CODENAME:-}}" ;;
+            (*" rhel "*|*" centos "*) echo "centos|" ;;
+            (*" fedora "*) echo "fedora|" ;;
+            (*) echo "|" ;;
+        esac
+    )
+    case $DISTRO in
+        ubuntu|debian) OS_FAMILY=apt ;;
+        centos|fedora) OS_FAMILY=dnf ;;
     esac
-    
-    if command_exists docker; then
-        log_success "Docker installed successfully: $(docker --version)"
-    else
-        log_error "Docker installation failed"
-        exit 1
-    fi
 }
 
-# Install gcloud SDK
-install_gcloud() {
-    log_info "Checking Google Cloud SDK installation..."
-    
-    if command_exists gcloud; then
-        log_success "gcloud SDK is already installed: $(gcloud --version | head -n 1)"
+as_root() {
+    if [[ "$DRY_RUN" == true ]]; then
+        echo "[DRY-RUN] sudo $*" >&2
+        case $1 in tee|gpg) cat >/dev/null ;; esac  # these read from a pipe
         return 0
     fi
-    
-    log_warning "gcloud SDK not found. Installing..."
-    
-    case $OS in
-        ubuntu|debian|linuxmint)
-            sudo install -m 0755 -d /etc/apt/keyrings
-            curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | sudo gpg --dearmor -o /etc/apt/keyrings/cloud.google.gpg
-            echo "deb [signed-by=/etc/apt/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" | sudo tee /etc/apt/sources.list.d/google-cloud-sdk.list > /dev/null
-            sudo apt-get update
-            sudo apt-get install -y google-cloud-sdk
-            ;;
-            
-        centos|rhel|fedora)
-            sudo tee -a /etc/yum.repos.d/google-cloud-sdk.repo << EOM
-[google-cloud-sdk]
-name=Google Cloud SDK
-baseurl=https://packages.cloud.google.com/yum/repos/cloud-sdk-el7-x86_64
+    if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi
+}
+
+install_packages() {
+    case $OS_FAMILY in
+        apt) as_root apt-get update -q && as_root apt-get install -y -q "$@" ;;
+        dnf) if has_cmd dnf; then as_root dnf install -y "$@"; else as_root yum install -y "$@"; fi ;;
+        macos) has_cmd brew || die "Install Homebrew first (https://brew.sh), or install by hand: $*"; brew install "$@" ;;
+        *) die "Install these with your package manager: $*" ;;
+    esac
+}
+
+add_apt_key() { # url file
+    as_root install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL "$1" | as_root gpg --dearmor --yes -o "/etc/apt/keyrings/$2"
+}
+
+install_gcloud() {
+    if has_cmd gcloud; then log_success "The gcloud CLI is already installed"; return 0; fi
+    log_step "Installing the gcloud CLI"
+    case $OS_FAMILY in
+        apt)
+            install_packages ca-certificates curl gnupg
+            add_apt_key https://packages.cloud.google.com/apt/doc/apt-key.gpg cloud.google.gpg
+            echo "deb [signed-by=/etc/apt/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
+                | as_root tee /etc/apt/sources.list.d/google-cloud-sdk.list >/dev/null
+            install_packages google-cloud-cli ;;
+        dnf)
+            as_root tee /etc/yum.repos.d/google-cloud-sdk.repo >/dev/null <<REPO
+[google-cloud-cli]
+name=Google Cloud CLI
+baseurl=https://packages.cloud.google.com/yum/repos/cloud-sdk-el9-$(uname -m)
 enabled=1
 gpgcheck=1
-repo_gpgcheck=1
-gpgkey=https://packages.cloud.google.com/yum/doc/yum-key.gpg
-       https://packages.cloud.google.com/yum/doc/rpm-package-key.gpg
-EOM
-            sudo yum install -y google-cloud-sdk
-            ;;
-            
-        macos)
-            if command_exists brew; then
-                brew install --cask google-cloud-sdk
-            else
-                log_info "Installing via curl method..."
-                curl https://sdk.cloud.google.com | bash
-                exec -l $SHELL
-            fi
-            ;;
-            
+repo_gpgcheck=0
+gpgkey=https://packages.cloud.google.com/yum/doc/rpm-package-key.gpg
+REPO
+            install_packages google-cloud-cli ;;
+        macos) install_packages --cask gcloud-cli ;;
         *)
-            log_info "Installing via curl method..."
-            curl https://sdk.cloud.google.com | bash
-            exec -l $SHELL
-            ;;
+            curl -fsSL https://sdk.cloud.google.com | bash -s -- --disable-prompts
+            export PATH="$HOME/google-cloud-sdk/bin:$PATH"
+            log_warning "Add this to your shell profile: export PATH=\"\$HOME/google-cloud-sdk/bin:\$PATH\"" ;;
     esac
-    
-    if command_exists gcloud; then
-        log_success "gcloud SDK installed successfully"
-    else
-        log_error "gcloud SDK installation failed"
+    [[ "$DRY_RUN" == true ]] || has_cmd gcloud || die "gcloud is still missing. See https://cloud.google.com/sdk/docs/install"
+}
+
+install_docker() {
+    local packages=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin)
+    if has_cmd docker; then log_success "Docker is already installed"; return 0; fi
+    log_step "Installing Docker"
+    case $OS_FAMILY in
+        apt)
+            install_packages ca-certificates curl gnupg
+            add_apt_key "https://download.docker.com/linux/$DISTRO/gpg" docker.gpg
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/$DISTRO $CODENAME stable" \
+                | as_root tee /etc/apt/sources.list.d/docker.list >/dev/null
+            install_packages "${packages[@]}" ;;
+        dnf)
+            curl -fsSL "https://download.docker.com/linux/$DISTRO/docker-ce.repo" | as_root tee /etc/yum.repos.d/docker-ce.repo >/dev/null
+            install_packages "${packages[@]}"
+            as_root systemctl enable --now docker ;;
+        macos)
+            install_packages --cask docker-desktop
+            log_info "Start Docker Desktop once before you build."
+            return 0 ;;
+        *) die "Install Docker by hand: https://docs.docker.com/get-docker/" ;;
+    esac
+    as_root usermod -aG docker "$(id -un)"
+    log_warning "Log out and in again before you use Docker without sudo."
+}
+
+configure_gcloud() {
+    local apis
+    log_step "Google Cloud account and project"
+    load_gcloud_context
+    if [[ -z "$GCP_ACCOUNT" ]]; then
+        [[ "$NON_INTERACTIVE" != true || "$DRY_RUN" == true ]] || die "Not logged in. Run: gcloud auth login"
+        gcloud auth login
+    fi
+    require_gcloud
+    gcloud config set project "$PROJECT_ID"
+    gcloud config set run/region "$REGION"
+
+    apis=$(missing_apis) || die "Cannot read the APIs of $PROJECT_ID. Check the project ID and your access."
+    if [[ -n "$apis" ]]; then
+        log_step "Enabling APIs (this can take a minute)"
+        # One call for all APIs is much faster than one call for each.
+        # shellcheck disable=SC2086 # one argument per API
+        gcloud services enable $apis --project="$PROJECT_ID"
+    fi
+    log_success "Required APIs are enabled"
+}
+
+main() {
+    local check=false with_docker=false
+    while (( $# )); do
+        [[ "$1" != --*=* ]] || set -- "${1%%=*}" "${1#*=}" "${@:2}"
+        if parse_common_flag "$@"; then shift "$SHIFT"; continue; fi
+        case $1 in
+            --check) check=true ;;
+            --docker) with_docker=true ;;
+            --help|-h) usage; exit 0 ;;
+            *) die "Unknown option: $1 (see --help)" ;;
+        esac
+        shift
+    done
+    if [[ "$check" == true ]]; then
+        check_environment && { log_success "Your setup is ready"; exit 0; }
+        EXPLAINED=true
         exit 1
     fi
-}
 
-# Install additional tools
-install_additional_tools() {
-    log_info "Installing additional tools..."
-    
-    # Install jq for JSON parsing
-    if ! command_exists jq; then
-        case $OS in
-            ubuntu|debian|linuxmint)
-                sudo apt-get install -y jq
-                ;;
-            centos|rhel|fedora)
-                sudo yum install -y jq
-                ;;
-            macos)
-                if command_exists brew; then
-                    brew install jq
-                fi
-                ;;
-        esac
-    fi
-    
-    # Install git
-    if ! command_exists git; then
-        case $OS in
-            ubuntu|debian|linuxmint)
-                sudo apt-get install -y git
-                ;;
-            centos|rhel|fedora)
-                sudo yum install -y git
-                ;;
-            macos)
-                if command_exists brew; then
-                    brew install git
-                fi
-                ;;
-        esac
-    fi
-    
-    # Install curl
-    if ! command_exists curl; then
-        case $OS in
-            ubuntu|debian|linuxmint)
-                sudo apt-get install -y curl
-                ;;
-            centos|rhel|fedora)
-                sudo yum install -y curl
-                ;;
-        esac
-    fi
-    
-    log_success "Additional tools installed"
-}
-
-# Configure gcloud
-configure_gcloud() {
-    log_info "Configuring Google Cloud SDK..."
-    
-    echo ""
-    if confirm "Do you want to authenticate with GCP now?" "y"; then
-        gcloud auth login
-        log_success "Authentication completed"
-        
-        echo ""
-        if confirm "Do you want to set a default project?" "y"; then
-            echo ""
-            log_info "Available projects:"
-            gcloud projects list
-            echo ""
-            read -p "Enter project ID: " project_id
-            gcloud config set project $project_id
-            log_success "Default project set to: $project_id"
-        fi
-        
-        echo ""
-        if confirm "Do you want to set a default region?" "y"; then
-            echo ""
-            log_info "Common regions:"
-            echo "  - us-central1 (Iowa)"
-            echo "  - us-east1 (South Carolina)"
-            echo "  - us-west1 (Oregon)"
-            echo "  - europe-west1 (Belgium)"
-            echo "  - asia-east1 (Taiwan)"
-            echo "  - australia-southeast1 (Sydney)"
-            echo ""
-            read -p "Enter region (e.g., us-central1): " region
-            gcloud config set run/region $region
-            log_success "Default region set to: $region"
-        fi
-    else
-        log_info "Skipping authentication. You can run 'gcloud auth login' later."
-    fi
-}
-
-# Enable required GCP APIs
-enable_gcp_apis() {
-    log_info "Checking GCP APIs..."
-    
-    if ! command_exists gcloud; then
-        log_warning "gcloud not found, skipping API enablement"
-        return 0
-    fi
-    
-    # Check if user is authenticated
-    if ! gcloud auth list --filter=status:ACTIVE --format="value(account)" 2>/dev/null | grep -q .; then
-        log_warning "Not authenticated with GCP. Skipping API enablement."
-        log_info "Run 'gcloud auth login' to authenticate."
-        return 0
-    fi
-    
-    # Check if project is set
-    PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
-    if [ -z "$PROJECT_ID" ]; then
-        log_warning "No project set. Skipping API enablement."
-        return 0
-    fi
-    
-    echo ""
-    if confirm "Do you want to enable required GCP APIs for Cloud Run?" "y"; then
-        log_info "Enabling required APIs..."
-        
-        APIS=(
-            "run.googleapis.com"
-            "containerregistry.googleapis.com"
-            "cloudbuild.googleapis.com"
-            "artifactregistry.googleapis.com"
-        )
-        
-        for api in "${APIS[@]}"; do
-            log_info "Enabling $api..."
-            gcloud services enable $api --project=$PROJECT_ID
-        done
-        
-        log_success "All required APIs enabled"
-    fi
-}
-
-# Create configuration file
-create_config_file() {
-    log_info "Creating configuration file..."
-    
-    cat > .gcp_cloudrun_config << EOF
-# GCP Cloud Run Configuration
-# Generated on: $(date)
-
-# System Information
-OS=$OS
-DOCKER_VERSION=$(docker --version 2>/dev/null || echo "not installed")
-GCLOUD_VERSION=$(gcloud --version 2>/dev/null | head -n 1 || echo "not installed")
-
-# GCP Configuration
-PROJECT_ID=$(gcloud config get-value project 2>/dev/null || echo "not set")
-REGION=$(gcloud config get-value run/region 2>/dev/null || echo "not set")
-ACCOUNT=$(gcloud config get-value account 2>/dev/null || echo "not set")
-
-# Installation Date
-INSTALLED_ON=$(date)
-EOF
-    
-    log_success "Configuration saved to .gcp_cloudrun_config"
-}
-
-# Verify installation
-verify_installation() {
-    log_info "Verifying installation..."
-    echo ""
-    
-    local all_ok=true
-    
-    # Check Docker
-    if command_exists docker; then
-        log_success "✓ Docker: $(docker --version)"
-    else
-        log_error "✗ Docker: Not found"
-        all_ok=false
-    fi
-    
-    # Check gcloud
-    if command_exists gcloud; then
-        log_success "✓ gcloud: $(gcloud --version | head -n 1)"
-    else
-        log_error "✗ gcloud: Not found"
-        all_ok=false
-    fi
-    
-    # Check jq
-    if command_exists jq; then
-        log_success "✓ jq: $(jq --version)"
-    else
-        log_warning "○ jq: Not found (optional)"
-    fi
-    
-    # Check git
-    if command_exists git; then
-        log_success "✓ git: $(git --version)"
-    else
-        log_warning "○ git: Not found (optional)"
-    fi
-    
-    echo ""
-    if [ "$all_ok" = true ]; then
-        log_success "All required tools are installed!"
-        return 0
-    else
-        log_error "Some required tools are missing"
-        return 1
-    fi
-}
-
-# Main execution
-main() {
-    print_banner "GCP Cloud Run - Environment Setup Script" "Install Dependencies & Configure Environment"
-    
-    echo ""
-    log_info "This script will install and configure:"
-    echo "  1. Docker"
-    echo "  2. Google Cloud SDK (gcloud)"
-    echo "  3. Additional tools (jq, git, curl)"
-    echo "  4. GCP Authentication and Configuration"
-    echo ""
-    
-    if ! confirm "Do you want to proceed?" "y"; then
-        log_info "Installation cancelled"
-        exit 0
-    fi
-    
-    echo ""
+    print_banner "Cloud Run setup" "Installs missing tools, logs you in and enables the APIs"
+    confirm "Continue?" y || exit 0
     detect_os
-    
-    echo ""
-    install_docker
-    
-    echo ""
     install_gcloud
-    
-    echo ""
-    install_additional_tools
-    
-    echo ""
+    if [[ "$with_docker" != true ]] && ! has_cmd docker \
+        && confirm "Install Docker too? Cloud Build works without it" n; then with_docker=true; fi
+    [[ "$with_docker" != true ]] || install_docker
+    has_cmd jq || install_packages jq
     configure_gcloud
-    
-    echo ""
-    enable_gcp_apis
-    
-    echo ""
-    create_config_file
-    
-    echo ""
-    verify_installation
-    
-    echo ""
-    log_success "════════════════════════════════════════════════════════════════"
-    log_success "Setup completed successfully!"
-    log_success "════════════════════════════════════════════════════════════════"
-    echo ""
-    log_info "Next steps:"
-    echo "  1. If Docker was just installed, you may need to log out and back in"
-    echo "  2. Run the deployment script to deploy your application"
-    echo "  3. Check the configuration file: .gcp_cloudrun_config"
-    echo ""
+    log_success "Setup finished. Go to your app's folder and run: $TOOLKIT_DIR/cloudrun deploy"
 }
 
-# Run main function
-main
+main "$@"

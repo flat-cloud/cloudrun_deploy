@@ -6,7 +6,7 @@ A full-stack Next.js application for testing Cloud Run deployments.
 
 - ✅ Server-side rendering (SSR)
 - ✅ Built-in API routes
-- ✅ React 18 with modern features
+- ✅ React 19 with modern features
 - ✅ Optimized production builds
 - ✅ Multi-stage Docker build
 - ✅ Standalone output mode
@@ -32,6 +32,7 @@ npm run dev
 
 ### With Docker (Production)
 ```bash
+../../cloudrun dockerfile
 docker build -t nextjs-app .
 docker run -p 8080:8080 -e PORT=8080 nextjs-app
 ```
@@ -71,7 +72,6 @@ Environment variables:
 ## Why Next.js for Cloud Run?
 
 Next.js is great for Cloud Run because:
-- Standalone output mode creates optimized bundles
 - Built-in API routes (no separate backend needed)
 - SSR for better SEO and performance
 - Optimized for production
@@ -79,8 +79,8 @@ Next.js is great for Cloud Run because:
 
 ## Build Optimization
 
-The Dockerfile uses:
+The Dockerfile from `cloudrun dockerfile` uses:
 - Multi-stage build to reduce image size
-- Standalone output mode for minimal dependencies
+- Production dependencies only
 - Non-root user for security
 - Optimized layer caching

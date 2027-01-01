@@ -6,7 +6,14 @@
 ################################################################################
 
 # Source the common script
-source "$(dirname "$0")/common.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+
+# Create a folder and enter it. Never write over an earlier example.
+enter_new_dir() {
+    [[ ! -e "$1" ]] || die "$(pwd)/$1 already exists. Move or delete it first."
+    mkdir "$1"
+    cd "$1" || exit 1
+}
 
 # Example 1: Simple Hello World
 example_hello_world() {
@@ -16,8 +23,7 @@ example_hello_world() {
     log_info "Creating a minimal Node.js Hello World service..."
     
     # Create directory
-    mkdir -p hello-world-demo
-    cd hello-world-demo
+    enter_new_dir hello-world-demo
     
     # Create package.json
     cat > package.json << 'EOF'
@@ -61,12 +67,12 @@ EOF
     
     # Create Dockerfile
     cat > Dockerfile << 'EOF'
-FROM node:18-alpine
+FROM node:24-alpine
 
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm install --omit=dev
 
 COPY . .
 
@@ -93,14 +99,13 @@ example_flask_api() {
     
     log_info "Creating a Flask REST API service..."
     
-    mkdir -p flask-api-demo
-    cd flask-api-demo
+    enter_new_dir flask-api-demo
     
     # Create requirements.txt
     cat > requirements.txt << 'EOF'
-Flask==3.0.0
-gunicorn==21.2.0
-flask-cors==4.0.0
+Flask==3.1.3
+gunicorn==27.0.1
+flask-cors==6.1.0
 EOF
     
     # Create main.py
@@ -108,7 +113,7 @@ EOF
 import os
 from flask import Flask, jsonify, request
 from flask_cors import CORS
-from datetime import datetime
+from datetime import datetime, timezone
 
 app = Flask(__name__)
 CORS(app)
@@ -121,7 +126,7 @@ def home():
     return jsonify({
         'message': 'Flask API on Cloud Run',
         'version': '1.0.0',
-        'timestamp': datetime.utcnow().isoformat()
+        'timestamp': datetime.now(timezone.utc).isoformat()
     })
 
 @app.route('/health')
@@ -138,7 +143,7 @@ def create_item():
     item = {
         'id': len(items) + 1,
         'name': data.get('name'),
-        'created_at': datetime.utcnow().isoformat()
+        'created_at': datetime.now(timezone.utc).isoformat()
     }
     items.append(item)
     return jsonify(item), 201
@@ -163,7 +168,7 @@ EOF
     
     # Create Dockerfile
     cat > Dockerfile << 'EOF'
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 
@@ -195,16 +200,13 @@ example_go_service() {
     
     log_info "Creating a Go microservice..."
     
-    mkdir -p go-service-demo
-    cd go-service-demo
+    enter_new_dir go-service-demo
     
     # Create go.mod
     cat > go.mod << 'EOF'
 module cloudrun-demo
 
-go 1.21
-
-require github.com/gorilla/mux v1.8.1
+go 1.25
 EOF
     
     # Create main.go
@@ -217,8 +219,6 @@ import (
     "net/http"
     "os"
     "time"
-
-    "github.com/gorilla/mux"
 )
 
 type Response struct {
@@ -240,11 +240,11 @@ func main() {
         port = "8080"
     }
 
-    r := mux.NewRouter()
+    r := http.NewServeMux()
     
-    r.HandleFunc("/", homeHandler).Methods("GET")
-    r.HandleFunc("/health", healthHandler).Methods("GET")
-    r.HandleFunc("/api/data", dataHandler).Methods("GET")
+    r.HandleFunc("GET /{$}", homeHandler)
+    r.HandleFunc("GET /health", healthHandler)
+    r.HandleFunc("GET /api/data", dataHandler)
     
     log.Printf("Server starting on port %s", port)
     log.Fatal(http.ListenAndServe(":"+port, r))
@@ -286,26 +286,18 @@ EOF
     
     # Create Dockerfile
     cat > Dockerfile << 'EOF'
-FROM golang:1.21-alpine AS builder
-
-WORKDIR /app
-
-COPY go.mod go.sum* ./
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.* ./
 RUN go mod download
-
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o server .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /server .
 
-FROM alpine:latest
-RUN apk --no-cache add ca-certificates
-
-WORKDIR /root/
-COPY --from=builder /app/server .
-
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /server /server
 ENV PORT=8080
 EXPOSE 8080
-
-CMD ["./server"]
+CMD ["/server"]
 EOF
     
     log_success "Go service demo created in: go-service-demo/"
@@ -325,8 +317,7 @@ example_static_site() {
     
     log_info "Creating a static website..."
     
-    mkdir -p static-site-demo
-    cd static-site-demo
+    enter_new_dir static-site-demo
     
     # Create index.html
     cat > index.html << 'EOF'
@@ -440,7 +431,7 @@ EOF
     
     # Create Dockerfile
     cat > Dockerfile << 'EOF'
-FROM nginx:alpine
+FROM nginxinc/nginx-unprivileged:stable-alpine
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY *.html /usr/share/nginx/html/
@@ -467,14 +458,13 @@ example_scheduled_job() {
     
     log_info "Creating a scheduled job example..."
     
-    mkdir -p scheduled-job-demo
-    cd scheduled-job-demo
+    enter_new_dir scheduled-job-demo
     
     # Create job.py
     cat > job.py << 'EOF'
 import os
 from flask import Flask, request
-from datetime import datetime
+from datetime import datetime, timezone
 
 app = Flask(__name__)
 
@@ -485,12 +475,12 @@ def run_job():
     # Verify the request is from Cloud Scheduler
     auth_header = request.headers.get('Authorization', '')
     
-    print(f"Job triggered at {datetime.utcnow().isoformat()}")
+    print(f"Job triggered at {datetime.now(timezone.utc).isoformat()}")
     
     # Your job logic here
     result = perform_job()
     
-    return {'status': 'success', 'result': result, 'timestamp': datetime.utcnow().isoformat()}
+    return {'status': 'success', 'result': result, 'timestamp': datetime.now(timezone.utc).isoformat()}
 
 def perform_job():
     """Your actual job logic"""
@@ -509,13 +499,13 @@ EOF
     
     # Create requirements.txt
     cat > requirements.txt << 'EOF'
-Flask==3.0.0
-gunicorn==21.2.0
+Flask==3.1.3
+gunicorn==27.0.1
 EOF
     
     # Create Dockerfile
     cat > Dockerfile << 'EOF'
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 COPY requirements.txt .
@@ -595,8 +585,7 @@ example_cloudsql() {
     
     log_info "Creating Cloud SQL integration example..."
     
-    mkdir -p cloudsql-demo
-    cd cloudsql-demo
+    enter_new_dir cloudsql-demo
     
     # Create app.py
     cat > app.py << 'EOF'
@@ -652,10 +641,12 @@ def test_db():
                 'message': 'Database connection successful',
                 'result': result[0]
             })
-    except Exception as e:
+    except Exception:
+        # Details go to the log, not to the caller.
+        app.logger.exception('Database check failed')
         return jsonify({
             'status': 'error',
-            'message': str(e)
+            'message': 'Database connection failed'
         }), 500
 
 if __name__ == '__main__':
@@ -665,15 +656,15 @@ EOF
     
     # Create requirements.txt
     cat > requirements.txt << 'EOF'
-Flask==3.0.0
-gunicorn==21.2.0
-SQLAlchemy==2.0.23
-PyMySQL==1.1.0
+Flask==3.1.3
+gunicorn==27.0.1
+SQLAlchemy==2.1.10
+PyMySQL==1.2.4
 EOF
     
     # Create Dockerfile
     cat > Dockerfile << 'EOF'
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 COPY requirements.txt .
@@ -736,73 +727,37 @@ EOF
 
 # Main execution
 main() {
-    print_banner "GCP Cloud Run - Example Scenarios" "Ready-to-use deployment examples"
-    
-    echo ""
-    log_info "Select an example to create:"
-    
-    options=(
-        "Hello World (Node.js + Express)"
-        "REST API (Python + Flask)"
-        "Microservice (Go + Gorilla Mux)"
-        "Static Website (Nginx)"
-        "Scheduled Job (Cloud Scheduler)"
-        "Database Integration (Cloud SQL)"
-        "Create all examples"
-        "Exit"
-    )
-    
-    select opt in "${options[@]}"; do
-        case $opt in
-            "Hello World (Node.js + Express)")
-                example_hello_world
-                break
-                ;;
-            "REST API (Python + Flask)")
-                example_flask_api
-                break
-                ;;
-            "Microservice (Go + Gorilla Mux)")
-                example_go_service
-                break
-                ;;
-            "Static Website (Nginx)")
-                example_static_site
-                break
-                ;;
-            "Scheduled Job (Cloud Scheduler)")
-                example_scheduled_job
-                break
-                ;;
-            "Database Integration (Cloud SQL)")
-                example_cloudsql
-                break
-                ;;
-            "Create all examples")
-                log_info "Creating all examples..."
-                example_hello_world
-                example_flask_api
-                example_go_service
-                example_static_site
-                example_scheduled_job
-                example_cloudsql
-                log_success "All examples created!"
-                break
-                ;;
-            "Exit")
-                log_info "Goodbye!"
-                exit 0
-                ;;
-            *)
-                log_error "Invalid option"
-                ;;
-        esac
-    done
-    
-    echo ""
-    log_success "════════════════════════════════════════════════════════════════"
-    log_success "Example created successfully!"
-    log_success "════════════════════════════════════════════════════════════════"
+    local example=${1:-} choice
+    print_banner "Cloud Run examples" "Each example gets its own folder in $(pwd)"
+    if [[ -z "$example" ]]; then
+        choose choice "Which example do you want to create?" \
+            "hello      Hello World (Node.js + Express)" \
+            "flask      REST API (Python + Flask)" \
+            "go         Microservice (Go)" \
+            "static     Static website (nginx)" \
+            "scheduled  Scheduled job (Cloud Scheduler)" \
+            "cloudsql   Database integration (Cloud SQL)" \
+            "all        All examples" \
+            "Exit" || return 0
+        example=${choice%% *}
+    fi
+    case $example in
+        hello)     example_hello_world ;;
+        flask)     example_flask_api ;;
+        go)        example_go_service ;;
+        static)    example_static_site ;;
+        scheduled) example_scheduled_job ;;
+        cloudsql)  example_cloudsql ;;
+        all)
+            example_hello_world
+            example_flask_api
+            example_go_service
+            example_static_site
+            example_scheduled_job
+            example_cloudsql ;;
+        Exit) return 0 ;;
+        *) die "Unknown example '$example': use hello, flask, go, static, scheduled, cloudsql or all" ;;
+    esac
 }
 
 main "$@"

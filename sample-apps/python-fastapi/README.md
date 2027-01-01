@@ -31,6 +31,7 @@ uvicorn main:app --reload --port 8080
 
 ### With Docker
 ```bash
+../../cloudrun dockerfile
 docker build -t fastapi-app .
 docker run -p 8080:8080 -e PORT=8080 fastapi-app
 ```

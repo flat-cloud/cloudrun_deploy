@@ -32,7 +32,6 @@ This directory contains sample applications in various frameworks to test the Cl
 ## Quick Start
 
 Each app directory contains:
-- `Dockerfile` - Container configuration
 - `README.md` - App-specific instructions
 - Source code files
 - `.dockerignore` - Files to exclude from build
@@ -43,11 +42,8 @@ Each app directory contains:
 # Navigate to the app directory
 cd sample-apps/python-flask
 
-# Deploy using the deployment script
-../../deploy_to_cloudrun.sh
-
-# Or use the quick start
-../../quick_start.sh
+# Deploy it
+../../cloudrun deploy
 ```
 
 ## Testing Locally
@@ -56,6 +52,7 @@ Each app can be tested locally with Docker:
 
 ```bash
 cd sample-apps/python-flask
+../../cloudrun dockerfile   # writes a Dockerfile for the app
 docker build -t test-app .
 docker run -p 8080:8080 test-app
 curl http://localhost:8080

@@ -6,17 +6,22 @@
 ################################################################################
 
 # Source the common script
-source "$(dirname "$0")/common.sh"
+# shellcheck disable=SC2155 # empty results are handled by gcloud itself
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 ################################################################################
 # HELPER FUNCTIONS
 ################################################################################
 
+# Use the argument, then the environment, then the local gcloud config.
+default_region()  { echo "${1:-${REGION:-$(command gcloud config get-value run/region 2>/dev/null)}}"; }
+default_project() { echo "${1:-${PROJECT_ID:-$(command gcloud config get-value project 2>/dev/null)}}"; }
+
 # Get service URL
 get_service_url() {
     local service_name=$1
-    local region=${2:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${2:-}")
+    local project=$(default_project "${3:-}")
     
     gcloud run services describe "$service_name" \
         --region="$region" \
@@ -27,8 +32,8 @@ get_service_url() {
 # Check if service exists
 service_exists() {
     local service_name=$1
-    local region=${2:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${2:-}")
+    local project=$(default_project "${3:-}")
     
     gcloud run services describe "$service_name" \
         --region="$region" \
@@ -38,8 +43,8 @@ service_exists() {
 # Get service status
 get_service_status() {
     local service_name=$1
-    local region=${2:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${2:-}")
+    local project=$(default_project "${3:-}")
     
     gcloud run services describe "$service_name" \
         --region="$region" \
@@ -51,8 +56,8 @@ get_service_status() {
 wait_for_service() {
     local service_name=$1
     local timeout=${2:-300}
-    local region=${3:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${4:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${3:-}")
+    local project=$(default_project "${4:-}")
     
     log_info "Waiting for service to be ready..."
     
@@ -96,8 +101,8 @@ test_endpoint() {
 # Get latest revision
 get_latest_revision() {
     local service_name=$1
-    local region=${2:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${2:-}")
+    local project=$(default_project "${3:-}")
     
     gcloud run revisions list \
         --service="$service_name" \
@@ -111,8 +116,8 @@ get_latest_revision() {
 # Get service image
 get_service_image() {
     local service_name=$1
-    local region=${2:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${2:-}")
+    local project=$(default_project "${3:-}")
     
     gcloud run services describe "$service_name" \
         --region="$region" \
@@ -123,61 +128,50 @@ get_service_image() {
 # Stream logs
 stream_logs() {
     local service_name=$1
-    local region=${2:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${2:-}")
+    local project=$(default_project "${3:-}")
     
-    gcloud run logs tail "$service_name" \
+    gcloud beta run services logs tail "$service_name" \
         --region="$region" \
         --project="$project"
 }
 
 # Get service metrics
 get_service_metrics() {
-    local service_name=$1
-    local metric_type=$2
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
-    
-    case $metric_type in
-        requests)
-            gcloud monitoring time-series list \
-                --filter="resource.type=cloud_run_revision AND resource.labels.service_name=$service_name AND metric.type=run.googleapis.com/request_count" \
-                --project="$project"
-            ;;
-        latency)
-            gcloud monitoring time-series list \
-                --filter="resource.type=cloud_run_revision AND resource.labels.service_name=$service_name AND metric.type=run.googleapis.com/request_latencies" \
-                --project="$project"
-            ;;
-        instances)
-            gcloud monitoring time-series list \
-                --filter="resource.type=cloud_run_revision AND resource.labels.service_name=$service_name AND metric.type=run.googleapis.com/container/instance_count" \
-                --project="$project"
-            ;;
-        *)
-            log_error "Unknown metric type: $metric_type"
-            return 1
-            ;;
-    esac
+    "$TOOLKIT_DIR/manage_cloudrun.sh" metrics "$1" --project "$(default_project "${2:-}")" --region "$(default_region "${3:-}")"
 }
 
 # Create secret in Secret Manager
 create_secret() {
     local secret_name=$1
-    local secret_value=$2
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
-    
-    echo -n "$secret_value" | gcloud secrets create "$secret_name" \
+    local project=$(default_project "${3:-}")
+
+    secret_input "${2:-}" | gcloud secrets create "$secret_name" \
         --data-file=- \
         --project="$project"
+}
+
+# Print the value, or read it from stdin or a hidden prompt. A value in the
+# arguments stays in the shell history, so prefer one of the other two.
+secret_input() {
+    local value=$1
+    if [[ -n "$value" && "$value" != - ]]; then
+        printf '%s' "$value"
+    elif [[ -t 0 ]]; then
+        IFS= read -r -s -p "Secret value (hidden): " value
+        echo >&2
+        printf '%s' "$value"
+    else
+        cat
+    fi
 }
 
 # Update secret version
 update_secret() {
     local secret_name=$1
-    local secret_value=$2
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
-    
-    echo -n "$secret_value" | gcloud secrets versions add "$secret_name" \
+    local project=$(default_project "${3:-}")
+
+    secret_input "${2:-}" | gcloud secrets versions add "$secret_name" \
         --data-file=- \
         --project="$project"
 }
@@ -186,7 +180,7 @@ update_secret() {
 grant_secret_access() {
     local secret_name=$1
     local service_name=$2
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local project=$(default_project "${3:-}")
     local project_number=$(gcloud projects describe "$project" --format="value(projectNumber)")
     
     local compute_sa="${project_number}-compute@developer.gserviceaccount.com"
@@ -200,10 +194,8 @@ grant_secret_access() {
 # Create Cloud SQL connection
 create_cloudsql_connection() {
     local instance_name=$1
-    local database=$2
-    local user=$3
-    local region=${4:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${5:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${4:-}")
+    local project=$(default_project "${5:-}")
     
     local connection_name="${project}:${region}:${instance_name}"
     echo "$connection_name"
@@ -213,7 +205,7 @@ create_cloudsql_connection() {
 create_service_account() {
     local sa_name=$1
     local display_name=$2
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local project=$(default_project "${3:-}")
     
     gcloud iam service-accounts create "$sa_name" \
         --display-name="$display_name" \
@@ -226,7 +218,7 @@ create_service_account() {
 grant_role_to_sa() {
     local sa_email=$1
     local role=$2
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local project=$(default_project "${3:-}")
     
     gcloud projects add-iam-policy-binding "$project" \
         --member="serviceAccount:$sa_email" \
@@ -238,8 +230,8 @@ deploy_with_custom_sa() {
     local service_name=$1
     local sa_email=$2
     local image=$3
-    local region=${4:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${5:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${4:-}")
+    local project=$(default_project "${5:-}")
     
     gcloud run deploy "$service_name" \
         --image="$image" \
@@ -251,58 +243,26 @@ deploy_with_custom_sa() {
 
 # Calculate estimated cost
 estimate_cost() {
-    local requests_per_month=$1
-    local avg_duration_ms=$2
-    local memory_mb=$3
-    local cpu=$4
-    
-    # Cloud Run pricing (approximate, as of 2024)
-    local request_cost=0.0000004  # per request
-    local cpu_cost=0.00002400      # per vCPU-second
-    local memory_cost=0.0000025    # per GiB-second
-    
-    # Calculate
-    local request_total=$(echo "$requests_per_month * $request_cost" | bc -l)
-    local cpu_seconds=$(echo "$requests_per_month * ($avg_duration_ms / 1000) * $cpu" | bc -l)
-    local cpu_total=$(echo "$cpu_seconds * $cpu_cost" | bc -l)
-    local memory_gib_seconds=$(echo "$requests_per_month * ($avg_duration_ms / 1000) * ($memory_mb / 1024)" | bc -l)
-    local memory_total=$(echo "$memory_gib_seconds * $memory_cost" | bc -l)
-    
-    local total=$(echo "$request_total + $cpu_total + $memory_total" | bc -l)
-    
-    echo "Estimated monthly cost: \$$total"
-    echo "  Requests: \$$request_total"
-    echo "  CPU: \$$cpu_total"
-    echo "  Memory: \$$memory_total"
+    # Approximate us-central1 prices, without the free tier. Check
+    # https://cloud.google.com/run/pricing before you rely on them.
+    awk -v requests="$1" -v ms="$2" -v mb="$3" -v cpu="$4" 'BEGIN {
+        seconds = requests * ms / 1000
+        r = requests * 0.0000004
+        c = seconds * cpu * 0.000024
+        m = seconds * mb / 1024 * 0.0000025
+        printf "Estimated monthly cost: $%.2f\n  Requests: $%.2f\n  CPU: $%.2f\n  Memory: $%.2f\n", r + c + m, r, c, m
+    }'
 }
 
 # Validate Cloud Run service name
 validate_service_name() {
-    local name=$1
-    
-    # Cloud Run service name rules:
-    # - Must be lowercase
-    # - Must start with a letter
-    # - Only letters, numbers, and hyphens
-    # - Maximum 63 characters
-    
-    if [[ ! $name =~ ^[a-z][a-z0-9-]{0,62}$ ]]; then
-        log_error "Invalid service name: $name"
-        log_info "Service name must:"
-        echo "  - Start with a letter"
-        echo "  - Be lowercase"
-        echo "  - Contain only letters, numbers, and hyphens"
-        echo "  - Be 63 characters or less"
-        return 1
-    fi
-    
-    return 0
+    valid_service_name "$1"
 }
 
 # Generate random service name
 generate_service_name() {
     local prefix=${1:-service}
-    local random_suffix=$(cat /dev/urandom | tr -dc 'a-z0-9' | fold -w 8 | head -n 1)
+    local random_suffix=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
     echo "${prefix}-${random_suffix}"
 }
 
@@ -310,17 +270,20 @@ generate_service_name() {
 backup_service_config() {
     local service_name=$1
     local backup_dir=${2:-./.cloudrun_backups}
-    local region=${3:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${4:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${3:-}")
+    local project=$(default_project "${4:-}")
     
     mkdir -p "$backup_dir"
     local timestamp=$(date +%Y%m%d_%H%M%S)
     local backup_file="${backup_dir}/${service_name}_${timestamp}.yaml"
     
-    gcloud run services describe "$service_name" \
+    # Only the "export" format can be restored with "services replace".
+    local yaml
+    yaml=$(gcloud run services describe "$service_name" \
         --region="$region" \
         --project="$project" \
-        --format=yaml > "$backup_file"
+        --format=export) || return 1
+    (umask 077; printf '%s\n' "$yaml" > "$backup_file")
     
     log_success "Configuration backed up to: $backup_file"
 }
@@ -328,8 +291,8 @@ backup_service_config() {
 # Restore service from backup
 restore_service_config() {
     local backup_file=$1
-    local region=${2:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${3:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${2:-}")
+    local project=$(default_project "${3:-}")
     
     if [ ! -f "$backup_file" ]; then
         log_error "Backup file not found: $backup_file"
@@ -346,8 +309,8 @@ compare_revisions() {
     local service_name=$1
     local revision1=$2
     local revision2=$3
-    local region=${4:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${5:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${4:-}")
+    local project=$(default_project "${5:-}")
     
     log_info "Comparing revisions..."
     echo ""
@@ -368,7 +331,7 @@ compare_revisions() {
 
 # Get service quota
 get_quotas() {
-    local project=${1:-$(gcloud config get-value project 2>/dev/null)}
+    local project=$(default_project "${1:-}")
     
     log_info "Cloud Run quotas for project: $project"
     echo ""
@@ -382,8 +345,8 @@ get_quotas() {
 cleanup_old_revisions() {
     local service_name=$1
     local keep_count=${2:-5}
-    local region=${3:-$(gcloud config get-value run/region 2>/dev/null)}
-    local project=${4:-$(gcloud config get-value project 2>/dev/null)}
+    local region=$(default_region "${3:-}")
+    local project=$(default_project "${4:-}")
     
     log_info "Cleaning up old revisions (keeping latest $keep_count)..."
     
@@ -394,15 +357,20 @@ cleanup_old_revisions() {
         --format='value(metadata.name)' \
         --sort-by='~metadata.creationTimestamp')
     
+    # A revision that gets traffic or has a tag cannot be deleted.
+    local in_use
+    in_use=$(gcloud run services describe "$service_name" --region="$region" --project="$project" \
+        --flatten='status.traffic[]' --format='value(status.traffic.revisionName)') || return 1
+
     local count=0
     while IFS= read -r revision; do
         count=$((count + 1))
-        if [ $count -gt $keep_count ]; then
+        if [[ -n "$revision" && $count -gt $keep_count ]] && ! grep -qx "$revision" <<< "$in_use"; then
             log_info "Deleting revision: $revision"
             gcloud run revisions delete "$revision" \
                 --region="$region" \
                 --project="$project" \
-                --quiet
+                --quiet < /dev/null
         fi
     done <<< "$revisions"
     
@@ -421,9 +389,9 @@ generate_load_test() {
     log_info "Concurrency: $concurrency"
     echo ""
     
-    if command -v ab &> /dev/null; then
+    if has_cmd ab; then
         ab -n "$requests" -c "$concurrency" "$service_url"
-    elif command -v hey &> /dev/null; then
+    elif has_cmd hey; then
         hey -n "$requests" -c "$concurrency" "$service_url"
     else
         log_warning "No load testing tool found (ab or hey)"
@@ -441,8 +409,8 @@ show_usage() {
     cat << EOF
 GCP Cloud Run Helper Functions
 
-Usage: source ${BASH_SOURCE[0]}
-       <function_name> [arguments]
+Usage: cloudrun helper <function_name> [arguments]
+   or: source ${BASH_SOURCE[0]}, then call the functions in your own script
 
 Available Functions:
 
@@ -456,12 +424,12 @@ Service Management:
 
 Monitoring:
   stream_logs <service> [region] [project]
-  get_service_metrics <service> <metric_type> [project]
+  get_service_metrics <service> [project] [region]
   test_endpoint <url> [expected_status]
 
 Secrets:
-  create_secret <name> <value> [project]
-  update_secret <name> <value> [project]
+  create_secret <name> [value|-] [project]   (asks for the value, or reads stdin)
+  update_secret <name> [value|-] [project]
   grant_secret_access <secret> <service> [project]
 
 Service Accounts:
@@ -488,7 +456,12 @@ Examples:
 EOF
 }
 
-# If script is executed directly, show usage
+# Run directly: call the named function, or show the usage.
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
-    show_usage
+    if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
+        show_usage
+    else
+        grep -qE "^  $1( |\$)" <<< "$(show_usage)" || die "Unknown function '$1'. Run without arguments for the list."
+        "$@"
+    fi
 fi
